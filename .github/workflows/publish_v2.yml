@@ -5,11 +5,14 @@ on:
     branches: [main]
     paths:
       - 'tm_venue_to_ics.py'
+      - 'publish_venues.py'
+      - 'tests/**'
       - 'requirements.txt'
       - '.github/workflows/publish_v2.yml'
   workflow_dispatch: {}
   schedule:
-    - cron: '17 */3 * * *'
+    - cron: '17 */6 * * *'
+    - cron: '41 8 1 * *'
 
 permissions:
   contents: read
@@ -18,7 +21,7 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -31,8 +34,10 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Test parsers and snapshot safeguards
+        run: python -m unittest discover -s tests -v
       - name: Generate venue calendars
-        run: python tm_venue_to_ics.py
+        run: python publish_venues.py
       - name: Validate generated calendars
         run: |
           set -e
@@ -45,6 +50,17 @@ jobs:
           done
           test "$(grep -c '^BEGIN:VEVENT' public/asm_warmemorial.ics || true)" -gt 0
           test "$(grep -c '^BEGIN:VEVENT' public/oncenter_crousehinds.ics || true)" -gt 0
+      - name: Validate JSON snapshots
+        run: |
+          python - <<'PY'
+          import json
+          for name, venue in [('asm_warmemorial', 'war'), ('oncenter_crousehinds', 'crouse')]:
+              with open('public/' + name + '.json') as f:
+                  d = json.load(f)
+              assert d['venue'] == venue and d['events']
+              assert len(d['events']) == len({e['sourceId'] for e in d['events']})
+              print(name, len(d['events']), 'upcoming events; source:', d['sourceMode'])
+          PY
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -64,4 +80,19 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-# Manual trigger requested 2026-08-22
+  keepalive:
+    if: github.event_name == 'schedule' && github.event.schedule == '41 8 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Keep scheduled workflow active
+        run: |
+          date -u +'%Y-%m-%dT%H:%M:%SZ' > .github/asm-keepalive.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/asm-keepalive.txt
+          git commit -m 'chore: keep ASM venue calendar active' || exit 0
+          git pull --rebase origin main
+          git push
