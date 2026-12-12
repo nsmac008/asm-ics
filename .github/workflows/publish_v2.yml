@@ -6,6 +6,7 @@ on:
     paths:
       - 'tm_venue_to_ics.py'
       - 'publish_venues.py'
+      - 'verify_deployment.py'
       - 'tests/**'
       - 'requirements.txt'
       - '.github/workflows/publish_v2.yml'
@@ -26,6 +27,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      feed_hashes: ${{ steps.hashes.outputs.feed_hashes }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,6 +64,18 @@ jobs:
               assert len(d['events']) == len({e['sourceId'] for e in d['events']})
               print(name, len(d['events']), 'upcoming events; source:', d['sourceMode'])
           PY
+      - name: Record hashes of validated feeds
+        id: hashes
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          files = sorted(Path('public').glob('*'))
+          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files if p.suffix in ('.json', '.ics')}
+          assert len(hashes) == 6
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('feed_hashes=' + json.dumps(hashes, separators=(',', ':')) + '\n')
+          PY
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
@@ -79,6 +94,11 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - name: Verify exact live feed bytes and showtimes
+        env:
+          EXPECTED_FEED_HASHES: ${{ needs.build.outputs.feed_hashes }}
+        run: python3 verify_deployment.py
 
   keepalive:
     if: github.event_name == 'schedule' && github.event.schedule == '41 8 1 * *'

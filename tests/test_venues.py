@@ -1,6 +1,6 @@
 import unittest
 from datetime import datetime, timezone
-from publish_venues import TZ, parse_location_table, source_id, snapshot, unique, parse_crunch_cards
+from publish_venues import TZ, parse_location_table, source_id, snapshot, unique, parse_crunch_cards, parse_ticket_calendar_links
 
 NOW = datetime(2026, 12, 12, 0, tzinfo=TZ)
 
@@ -49,6 +49,27 @@ class VenueTests(unittest.TestCase):
         e = parse_crunch_cards(html, NOW)
         self.assertEqual(len(e), 1)
         self.assertEqual(e[0]["start"].year, 2027)
+
+    def test_ticket_links_ignore_door_times_and_deduplicate(self):
+        html = """<h1>The Dolly Parton Tribute</h1>
+        Date: June 19, 2027 Time: 7:00 PM DOORS OPEN 6:00PM SHOW STARTS 7:00PM
+        <a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20270619T230000Z%2F20270619T230000Z">Google Calendar</a>
+        <a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20270619T230000Z%2F20270619T230000Z">Duplicate</a>"""
+        starts = parse_ticket_calendar_links(html, NOW)
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0].isoformat(), "2027-06-19T19:00:00-04:00")
+
+    def test_ticket_links_distinct_performances_and_past_filter(self):
+        html = """<a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20261219T160000Z%2F20261219T160000Z">Matinee</a>
+        <a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20261219T200000Z%2F20261219T200000Z">Afternoon</a>
+        <a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20261220T000000Z%2F20261220T000000Z">Evening</a>
+        <a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20261210T000000Z%2F20261210T000000Z">Past</a>"""
+        self.assertEqual([x.hour for x in parse_ticket_calendar_links(html, NOW)], [11, 15, 19])
+        self.assertIsNone(parse_ticket_calendar_links("<p>No calendar link</p>", NOW))
+
+    def test_invalid_ticket_time_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_ticket_calendar_links('<a href="https://www.google.com/calendar/render?action=TEMPLATE&amp;dates=20261219/20261220">Date only</a>', NOW)
 
 if __name__ == "__main__":
     unittest.main()

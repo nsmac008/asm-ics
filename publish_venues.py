@@ -11,7 +11,7 @@ import math
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse, parse_qs
 
 from bs4 import BeautifulSoup
 from dateutil import parser as dtparse
@@ -96,12 +96,67 @@ def parse_location_table(html, venue, cutoff):
         if not DATE_RE.search(details):
             # The venue table also lists archived and undated events.
             continue
-        starts = parse_showtimes(details, cutoff)
+        try:
+            starts = parse_showtimes(details, cutoff)
+        except ValueError as exc:
+            raise ValueError(f'{title} ({url}): {exc}') from exc
         events.extend(old.make_events(url, title, venue, starts))
     events = unique(events)
     if not events:
         raise ValueError("Venue schedule contains no current performances")
     return events
+
+
+def parse_ticket_calendar_links(html, cutoff):
+    """Use the venue's explicit per-performance Google Calendar start links.
+    
+    The detail page's free text also contains door times; never treat those as
+    separate performances when the official calendar links are available.
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    starts = set()
+    found = False
+    for link in soup.find_all("a", href=True):
+        url = urlparse(urljoin(BASE, link["href"]))
+        if url.scheme != "https" or url.hostname not in ("www.google.com", "calendar.google.com", "google.com"):
+            continue
+        if url.path not in ("/calendar/render", "/calendar/event"):
+            continue
+        params = parse_qs(url.query)
+        if params.get("action", [""])[0].upper() != "TEMPLATE":
+            continue
+        if "dates" not in params:
+            continue
+        found = True
+        value = params["dates"][0].split("/")[0]
+        if not re.fullmatch(r"\d{8}T\d{6}Z", value):
+            raise ValueError("Official calendar link lacks an explicit UTC start")
+        start = datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone(TZ)
+        if start >= cutoff:
+            starts.add(start)
+    return sorted(starts) if found else None
+
+
+def parse_detail(url, venue, cutoff):
+    try:
+        html = old.fetch(url)
+    except Exception as exc:
+        print(f"WARN detail fetch {url}: {exc}; using legacy fallback")
+        return old.parse_event_detail(url, venue)
+    title = old.title_from_html(html)
+    if title and re.search(r"\b(cancelled|canceled|postponed)\b", title, re.I):
+        return []
+    if title:
+        starts = parse_ticket_calendar_links(html, cutoff)
+        if starts is not None:
+            print(f"{venue}: explicit ticket calendar links {url} -> {len(starts)} start(s)")
+            return old.make_events(url, title, venue, starts)
+    # Preserve legacy coverage for pages without explicit ticket calendar links.
+    if title:
+        starts = old.parse_performances(old.page_text(html))
+        if starts:
+            return old.make_events(url, title, venue, starts)
+    return old.parse_event_detail(url, venue)
 
 
 def venue_events(venue, cutoff):
@@ -121,7 +176,7 @@ def venue_events(venue, cutoff):
         raise RuntimeError(f"No event links for {venue}")
     events = []
     for url in links:
-        found = old.parse_event_detail(url, venue)
+        found = parse_detail(url, venue, cutoff)
         if found:
             print(f"{venue}: {url} -> {len(found)} performance(s)")
         events.extend(found)
